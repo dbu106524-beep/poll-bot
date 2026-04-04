@@ -1,5 +1,10 @@
 require('dotenv').config();
-const { Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits } = require('discord.js');
+const {
+  Client, GatewayIntentBits, REST, Routes,
+  SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle,
+  ModalBuilder, TextInputBuilder, TextInputStyle,
+} = require('discord.js');
 const cron = require('node-cron');
 const fs = require('fs');
 const path = require('path');
@@ -16,6 +21,34 @@ const client = new Client({
 });
 
 const EMOJI_NUMBERS = ['1️⃣','2️⃣','3️⃣','4️⃣','5️⃣','6️⃣','7️⃣','8️⃣','9️⃣','🔟'];
+const OPTION_COLORS = ['🔵','🟢','🔴','🟡','🟠','🟣','⚪','🟤','🔶','🔷'];
+
+const DAY_NAMES = ['일','월','화','수','목','금','토'];
+const DAY_PRESETS = {
+  '매일': [0,1,2,3,4,5,6],
+  '평일': [1,2,3,4,5],
+  '주말': [0,6],
+  '월': [1],'화': [2],'수': [3],'목': [4],'금': [5],'토': [6],'일': [0],
+};
+
+function formatDays(days) {
+  if (!days) return '매일';
+  const parsed = typeof days === 'string' ? JSON.parse(days) : days;
+  if (parsed.length === 7) return '매일';
+  if (JSON.stringify([...parsed].sort((a,b)=>a-b)) === JSON.stringify([1,2,3,4,5])) return '평일 (월~금)';
+  if (JSON.stringify([...parsed].sort((a,b)=>a-b)) === JSON.stringify([0,6])) return '주말 (토,일)';
+  return parsed.map(d => DAY_NAMES[d] + '요일').join(', ');
+}
+
+function parseDays(input) {
+  if (!input || input.trim() === '매일') return null;
+  const parts = input.split(',').map(s => s.trim());
+  const result = new Set();
+  for (const part of parts) {
+    if (DAY_PRESETS[part] !== undefined) DAY_PRESETS[part].forEach(d => result.add(d));
+  }
+  return result.size > 0 ? [...result].sort((a,b)=>a-b) : null;
+}
 
 // ─────────────────────────────────────────
 // 활성 투표 저장
@@ -26,76 +59,97 @@ function loadActive() {
   if (!fs.existsSync(ACTIVE_PATH)) fs.writeFileSync(ACTIVE_PATH, '{}');
   return JSON.parse(fs.readFileSync(ACTIVE_PATH, 'utf-8'));
 }
-
 function saveActive(data) {
   fs.writeFileSync(ACTIVE_PATH, JSON.stringify(data, null, 2));
 }
 
 // ─────────────────────────────────────────
-// 서버 닉네임 가져오기
+// 서버 닉네임
 // ─────────────────────────────────────────
 async function getDisplayName(guild, userId) {
   try {
     const member = await guild.members.fetch(userId);
     return member.nickname || member.user.globalName || member.user.username;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 // ─────────────────────────────────────────
-// KST 시간 포맷
+// 시간 포맷
 // ─────────────────────────────────────────
 function getKSTTime() {
   return new Date().toLocaleTimeString('ko-KR', {
-    timeZone: 'Asia/Seoul',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
+    timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false,
   });
 }
-
 function getKSTFull() {
   return new Date().toLocaleString('ko-KR', {
-    timeZone: 'Asia/Seoul',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
+    timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
   });
 }
 
 // ─────────────────────────────────────────
-// 투표 임베드 생성
+// 투표 임베드 (꾸민 버전)
 // ─────────────────────────────────────────
 function buildPollEmbed(question, options, votes, startedAt) {
-  const fields = options.map((opt, i) => {
-    const emoji = EMOJI_NUMBERS[i];
-    const voters = votes[i] || [];
-    const voterText = voters.length === 0
-      ? '참여자 없음'
-      : voters.map(v => `\`${v.time}\` ${v.name}`).join('\n');
+  const totalVotes = Object.values(votes).reduce((sum, v) => sum + (v?.length || 0), 0);
 
-    return {
-      name: `${emoji} ${opt} (${voters.length}명)`,
-      value: voterText,
-      inline: false,
-    };
+  const kstDate = new Date(startedAt).toLocaleString('ko-KR', {
+    timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
   });
 
-  return new EmbedBuilder()
-    .setTitle(`📊 ${question}`)
+  const fields = [];
+
+  options.forEach((opt, i) => {
+    const voters = votes[i] || [];
+    const count = voters.length;
+
+    const barLength = 12;
+    const filled = totalVotes > 0 ? Math.round((count / totalVotes) * barLength) : 0;
+    const bar = '█'.repeat(filled) + '░'.repeat(barLength - filled);
+    const percent = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+
+    const voterText = voters.length === 0
+      ? '> *참여자 없음*'
+      : voters.map(v => `> \`${v.time}\`  <@${v.userId}>`).join('\n');
+
+    fields.push({
+      name: `🤍 ${opt}`,
+      value: [
+        `\`${bar}\` **${percent}%** · ${count}명`,
+        voterText,
+      ].join('\n'),
+      inline: false,
+    });
+  });
+
+  const embed = new EmbedBuilder()
+    .setTitle(`╔══ 📋 ${question} ══╗`)
     .setColor(0x5865F2)
     .addFields(fields)
-    .setFooter({ text: '이모지를 클릭해서 투표하세요! • 자동 투표 봇' })
-    .setTimestamp(new Date(startedAt));
+    .setFooter({ text: `총 ${totalVotes}표 · ${kstDate} · 이모지를 클릭해서 투표하세요!` });
+
+  return embed;
 }
 
 // ─────────────────────────────────────────
-// 로그 채널에 메시지 전송
+// [항목 추가] 버튼 행
+// ─────────────────────────────────────────
+function buildActionRow(messageId, optionCount) {
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`addoption_${messageId}`)
+      .setLabel('항목 추가')
+      .setEmoji('➕')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(optionCount >= 10),
+  );
+  return row;
+}
+
+// ─────────────────────────────────────────
+// 로그 전송
 // ─────────────────────────────────────────
 async function sendLog(guildId, embed) {
   try {
@@ -103,9 +157,7 @@ async function sendLog(guildId, embed) {
     if (!config.log_channel_id) return;
     const channel = await client.channels.fetch(config.log_channel_id);
     if (channel) await channel.send({ embeds: [embed] });
-  } catch (err) {
-    console.error('로그 전송 실패:', err.message);
-  }
+  } catch (err) { console.error('로그 전송 실패:', err.message); }
 }
 
 // ─────────────────────────────────────────
@@ -122,7 +174,12 @@ async function sendPoll(poll) {
     options.forEach((_, i) => { votes[i] = []; });
 
     const embed = buildPollEmbed(poll.question, options, votes, startedAt);
+    // 임시 ID로 버튼 생성 후 메시지 전송
     const message = await channel.send({ embeds: [embed] });
+
+    // 실제 메시지 ID로 버튼 업데이트
+    const row = buildActionRow(message.id, options.length);
+    await message.edit({ embeds: [embed], components: [row] });
 
     for (let i = 0; i < options.length; i++) {
       await message.react(EMOJI_NUMBERS[i]);
@@ -139,7 +196,7 @@ async function sendPoll(poll) {
     };
     saveActive(active);
 
-    console.log(`✅ 투표 전송 완료: "${poll.question}"`);
+    console.log(`✅ 투표 전송: "${poll.question}"`);
   } catch (err) {
     console.error(`❌ 투표 전송 실패:`, err.message);
   }
@@ -159,55 +216,34 @@ client.on('messageReactionAdd', async (reaction, user) => {
   const emojiIndex = EMOJI_NUMBERS.indexOf(reaction.emoji.name);
   if (emojiIndex === -1) return;
 
-  // 같은 항목 중복 방지
   const already = (pollData.votes[emojiIndex] || []).some(v => v.userId === user.id);
   if (already) return;
 
-  // 서버 닉네임
   let displayName = user.username;
   try {
     const guild = client.guilds.cache.get(pollData.guildId);
-    if (guild) {
-      const name = await getDisplayName(guild, user.id);
-      if (name) displayName = name;
-    }
+    if (guild) { const name = await getDisplayName(guild, user.id); if (name) displayName = name; }
   } catch {}
 
-  const timeStr = getKSTTime();
-  const fullTime = getKSTFull();
-
   if (!pollData.votes[emojiIndex]) pollData.votes[emojiIndex] = [];
-  pollData.votes[emojiIndex].push({
-    userId: user.id,
-    name: displayName,
-    time: timeStr,
-  });
-
+  pollData.votes[emojiIndex].push({ userId: user.id, name: displayName, time: getKSTTime() });
   saveActive(active);
 
-  // 임베드 업데이트
   try {
     const msg = reaction.message.partial ? await reaction.message.fetch() : reaction.message;
     const embed = buildPollEmbed(pollData.question, pollData.options, pollData.votes, pollData.startedAt);
-    await msg.edit({ embeds: [embed] });
-  } catch (err) {
-    console.error('임베드 업데이트 실패:', err.message);
-  }
+    const row = buildActionRow(msg.id, pollData.options.length);
+    await msg.edit({ embeds: [embed], components: [row] });
+  } catch {}
 
-  // 로그 전송
-  const optionName = pollData.options[emojiIndex];
-  const logEmbed = new EmbedBuilder()
-    .setColor(0x57F287)
-    .setTitle('✅ 투표 참여')
+  await sendLog(pollData.guildId, new EmbedBuilder()
+    .setColor(0x57F287).setTitle('✅ 투표 참여')
     .addFields(
       { name: '투표', value: pollData.question, inline: true },
-      { name: '항목', value: `${EMOJI_NUMBERS[emojiIndex]} ${optionName}`, inline: true },
+      { name: '항목', value: `${EMOJI_NUMBERS[emojiIndex]} ${pollData.options[emojiIndex]}`, inline: true },
       { name: '참여자', value: `${displayName} (<@${user.id}>)`, inline: false },
-      { name: '시각', value: fullTime, inline: true },
-    )
-    .setTimestamp();
-
-  await sendLog(pollData.guildId, logEmbed);
+      { name: '시각', value: getKSTFull(), inline: true },
+    ).setTimestamp());
 });
 
 // ─────────────────────────────────────────
@@ -224,106 +260,94 @@ client.on('messageReactionRemove', async (reaction, user) => {
   const emojiIndex = EMOJI_NUMBERS.indexOf(reaction.emoji.name);
   if (emojiIndex === -1) return;
 
-  // 취소한 유저 정보 찾기
   const voter = (pollData.votes[emojiIndex] || []).find(v => v.userId === user.id);
   pollData.votes[emojiIndex] = (pollData.votes[emojiIndex] || []).filter(v => v.userId !== user.id);
   saveActive(active);
 
-  // 임베드 업데이트
   try {
     const msg = reaction.message.partial ? await reaction.message.fetch() : reaction.message;
     const embed = buildPollEmbed(pollData.question, pollData.options, pollData.votes, pollData.startedAt);
-    await msg.edit({ embeds: [embed] });
-  } catch (err) {
-    console.error('임베드 업데이트 실패:', err.message);
-  }
+    const row = buildActionRow(msg.id, pollData.options.length);
+    await msg.edit({ embeds: [embed], components: [row] });
+  } catch {}
 
-  // 로그 전송
-  const optionName = pollData.options[emojiIndex];
-  const fullTime = getKSTFull();
-  const displayName = voter?.name || user.username;
-
-  const logEmbed = new EmbedBuilder()
-    .setColor(0xED4245)
-    .setTitle('❌ 투표 취소')
+  await sendLog(pollData.guildId, new EmbedBuilder()
+    .setColor(0xED4245).setTitle('❌ 투표 취소')
     .addFields(
       { name: '투표', value: pollData.question, inline: true },
-      { name: '항목', value: `${EMOJI_NUMBERS[emojiIndex]} ${optionName}`, inline: true },
-      { name: '취소한 사람', value: `${displayName} (<@${user.id}>)`, inline: false },
-      { name: '시각', value: fullTime, inline: true },
-    )
-    .setTimestamp();
-
-  await sendLog(pollData.guildId, logEmbed);
+      { name: '항목', value: `${EMOJI_NUMBERS[emojiIndex]} ${pollData.options[emojiIndex]}`, inline: true },
+      { name: '취소한 사람', value: `${voter?.name || user.username} (<@${user.id}>)`, inline: false },
+      { name: '시각', value: getKSTFull(), inline: true },
+    ).setTimestamp());
 });
 
 // ─────────────────────────────────────────
-// 슬래시 커맨드
-// ─────────────────────────────────────────
-const commands = [
-  new SlashCommandBuilder()
-    .setName('addpoll')
-    .setDescription('매일 오전 8시 자동 투표를 예약합니다 (관리자 전용)')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addStringOption(opt =>
-      opt.setName('question').setDescription('투표 질문').setRequired(true))
-    .addStringOption(opt =>
-      opt.setName('options').setDescription('항목 (쉼표로 구분, 최대 10개) 예: A,B,C').setRequired(true))
-    .addChannelOption(opt =>
-      opt.setName('channel').setDescription('투표 채널 (기본: 현재 채널)').setRequired(false)),
-
-  new SlashCommandBuilder()
-    .setName('addlivepoll')
-    .setDescription('실시간으로 새 투표를 즉시 올리거나, 진행 중인 투표에 항목을 추가합니다 (관리자 전용)')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addSubcommand(sub =>
-      sub.setName('new')
-        .setDescription('새 투표를 지금 즉시 이 채널에 올립니다')
-        .addStringOption(opt =>
-          opt.setName('question').setDescription('투표 질문').setRequired(true))
-        .addStringOption(opt =>
-          opt.setName('options').setDescription('항목 (쉼표로 구분, 최대 10개) 예: A,B,C').setRequired(true))
-        .addChannelOption(opt =>
-          opt.setName('channel').setDescription('올릴 채널 (기본: 현재 채널)').setRequired(false))
-    )
-    .addSubcommand(sub =>
-      sub.setName('addoption')
-        .setDescription('진행 중인 투표에 항목을 추가합니다')
-        .addStringOption(opt =>
-          opt.setName('messageid').setDescription('투표 메시지 ID (메시지 우클릭 → ID 복사)').setRequired(true))
-        .addStringOption(opt =>
-          opt.setName('option').setDescription('추가할 항목 이름').setRequired(true))
-    ),
-
-  new SlashCommandBuilder()
-    .setName('setlogchannel')
-    .setDescription('투표 로그를 받을 관리자 채널을 설정합니다 (관리자 전용)')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addChannelOption(opt =>
-      opt.setName('channel').setDescription('로그를 받을 채널').setRequired(true)),
-
-  new SlashCommandBuilder()
-    .setName('listpolls')
-    .setDescription('이 서버의 예약된 투표 목록을 확인합니다 (관리자 전용)')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
-
-  new SlashCommandBuilder()
-    .setName('deletepoll')
-    .setDescription('예약된 투표를 삭제합니다 (관리자 전용)')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addIntegerOption(opt =>
-      opt.setName('id').setDescription('삭제할 투표 ID').setRequired(true)),
-
-  new SlashCommandBuilder()
-    .setName('sendnow')
-    .setDescription('이 서버의 예약된 투표를 지금 즉시 전송합니다 (관리자 전용)')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
-].map(cmd => cmd.toJSON());
-
-// ─────────────────────────────────────────
-// 커맨드 처리
+// 버튼 / 모달 인터랙션 처리
 // ─────────────────────────────────────────
 client.on('interactionCreate', async (interaction) => {
+
+  // ── [항목 추가] 버튼 클릭 ──
+  if (interaction.isButton() && interaction.customId.startsWith('addoption_')) {
+    // 관리자 권한 체크
+    if (!interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
+      return interaction.reply({ content: '❌ 관리자만 항목을 추가할 수 있습니다.', ephemeral: true });
+    }
+
+    const messageId = interaction.customId.replace('addoption_', '');
+
+    // 모달 팝업
+    const modal = new ModalBuilder()
+      .setCustomId(`modal_addoption_${messageId}`)
+      .setTitle('항목 추가');
+
+    const input = new TextInputBuilder()
+      .setCustomId('option_name')
+      .setLabel('추가할 항목 이름')
+      .setStyle(TextInputStyle.Short)
+      .setPlaceholder('예: 족발')
+      .setRequired(true)
+      .setMaxLength(50);
+
+    modal.addComponents(new ActionRowBuilder().addComponents(input));
+    return interaction.showModal(modal);
+  }
+
+  // ── 모달 제출 ──
+  if (interaction.isModalSubmit() && interaction.customId.startsWith('modal_addoption_')) {
+    const messageId = interaction.customId.replace('modal_addoption_', '');
+    const newOption = interaction.fields.getTextInputValue('option_name').trim();
+
+    const active = loadActive();
+    const pollData = active[messageId];
+
+    if (!pollData) {
+      return interaction.reply({ content: '❌ 투표 데이터를 찾을 수 없습니다.', ephemeral: true });
+    }
+    if (pollData.options.length >= 10) {
+      return interaction.reply({ content: '❌ 최대 10개까지만 추가할 수 있습니다.', ephemeral: true });
+    }
+
+    const newIndex = pollData.options.length;
+    pollData.options.push(newOption);
+    pollData.votes[newIndex] = [];
+    saveActive(active);
+
+    try {
+      const ch = await client.channels.fetch(pollData.channelId);
+      const msg = await ch.messages.fetch(messageId);
+      await msg.react(EMOJI_NUMBERS[newIndex]);
+
+      const embed = buildPollEmbed(pollData.question, pollData.options, pollData.votes, pollData.startedAt);
+      const row = buildActionRow(messageId, pollData.options.length);
+      await msg.edit({ embeds: [embed], components: [row] });
+
+      return interaction.reply({ content: `✅ **${newOption}** 항목이 추가되었습니다! (${EMOJI_NUMBERS[newIndex]})`, ephemeral: true });
+    } catch (err) {
+      return interaction.reply({ content: `❌ 오류: ${err.message}`, ephemeral: true });
+    }
+  }
+
+  // ── 슬래시 커맨드 ──
   if (!interaction.isChatInputCommand()) return;
   const { commandName } = interaction;
   const guildId = interaction.guildId;
@@ -332,13 +356,16 @@ client.on('interactionCreate', async (interaction) => {
   if (commandName === 'addpoll') {
     const question = interaction.options.getString('question');
     const rawOptions = interaction.options.getString('options');
+    const daysInput = interaction.options.getString('days');
     const channel = interaction.options.getChannel('channel') || interaction.channel;
     const options = rawOptions.split(',').map(o => o.trim()).filter(Boolean);
 
     if (options.length < 2) return interaction.reply({ content: '❌ 투표 항목은 최소 2개 이상이어야 합니다.', ephemeral: true });
     if (options.length > 10) return interaction.reply({ content: '❌ 투표 항목은 최대 10개까지 가능합니다.', ephemeral: true });
 
-    const id = db.addPoll(question, options, channel.id, guildId);
+    const days = parseDays(daysInput);
+    const id = db.addPoll(question, options, channel.id, guildId, days);
+    const daysLabel = formatDays(days);
 
     const embed = new EmbedBuilder()
       .setTitle('✅ 투표가 예약되었습니다!')
@@ -346,10 +373,11 @@ client.on('interactionCreate', async (interaction) => {
       .addFields(
         { name: 'ID', value: `\`${id}\``, inline: true },
         { name: '채널', value: `<#${channel.id}>`, inline: true },
+        { name: '전송 요일', value: daysLabel, inline: true },
         { name: '질문', value: question },
-        { name: '항목', value: options.map((o, i) => `${EMOJI_NUMBERS[i]} ${o}`).join('\n') },
+        { name: '항목', value: options.map((o, i) => `${OPTION_COLORS[i]} ${o}`).join('\n') },
       )
-      .setFooter({ text: '매일 오전 8시(KST)에 자동으로 전송됩니다.' });
+      .setFooter({ text: `오전 8시(KST) [${daysLabel}]에 자동 전송됩니다.` });
 
     return interaction.reply({ embeds: [embed], ephemeral: true });
   }
@@ -358,37 +386,28 @@ client.on('interactionCreate', async (interaction) => {
   if (commandName === 'addlivepoll') {
     const sub = interaction.options.getSubcommand();
 
-    // 새 투표 즉시 올리기
     if (sub === 'new') {
       const question = interaction.options.getString('question');
       const rawOptions = interaction.options.getString('options');
       const channel = interaction.options.getChannel('channel') || interaction.channel;
       const options = rawOptions.split(',').map(o => o.trim()).filter(Boolean);
 
-      if (options.length < 2) return interaction.reply({ content: '❌ 투표 항목은 최소 2개 이상이어야 합니다.', ephemeral: true });
-      if (options.length > 10) return interaction.reply({ content: '❌ 투표 항목은 최대 10개까지 가능합니다.', ephemeral: true });
+      if (options.length < 2) return interaction.reply({ content: '❌ 최소 2개 이상이어야 합니다.', ephemeral: true });
+      if (options.length > 10) return interaction.reply({ content: '❌ 최대 10개까지 가능합니다.', ephemeral: true });
 
       await interaction.reply({ content: `⏩ <#${channel.id}>에 투표를 올립니다...`, ephemeral: true });
-
-      const fakePoll = { question, options: JSON.stringify(options), channel_id: channel.id, guild_id: guildId };
-      await sendPoll(fakePoll);
+      await sendPoll({ question, options: JSON.stringify(options), channel_id: channel.id, guild_id: guildId });
       return;
     }
 
-    // 진행 중인 투표에 항목 추가
     if (sub === 'addoption') {
       const messageId = interaction.options.getString('messageid');
       const newOption = interaction.options.getString('option');
-
       const active = loadActive();
       const pollData = active[messageId];
 
-      if (!pollData) {
-        return interaction.reply({ content: '❌ 해당 메시지 ID의 진행 중인 투표를 찾을 수 없습니다.\n메시지 우클릭 → **ID 복사** 로 가져오세요.', ephemeral: true });
-      }
-      if (pollData.options.length >= 10) {
-        return interaction.reply({ content: '❌ 투표 항목은 최대 10개까지만 추가할 수 있습니다.', ephemeral: true });
-      }
+      if (!pollData) return interaction.reply({ content: '❌ 해당 ID의 진행 중인 투표를 찾을 수 없습니다.', ephemeral: true });
+      if (pollData.options.length >= 10) return interaction.reply({ content: '❌ 최대 10개까지만 추가할 수 있습니다.', ephemeral: true });
 
       const newIndex = pollData.options.length;
       pollData.options.push(newOption);
@@ -396,11 +415,12 @@ client.on('interactionCreate', async (interaction) => {
       saveActive(active);
 
       try {
-        const channel = await client.channels.fetch(pollData.channelId);
-        const msg = await channel.messages.fetch(messageId);
+        const ch = await client.channels.fetch(pollData.channelId);
+        const msg = await ch.messages.fetch(messageId);
         await msg.react(EMOJI_NUMBERS[newIndex]);
         const embed = buildPollEmbed(pollData.question, pollData.options, pollData.votes, pollData.startedAt);
-        await msg.edit({ embeds: [embed] });
+        const row = buildActionRow(messageId, pollData.options.length);
+        await msg.edit({ embeds: [embed], components: [row] });
         return interaction.reply({ content: `✅ **${newOption}** 항목이 추가되었습니다! (${EMOJI_NUMBERS[newIndex]})`, ephemeral: true });
       } catch (err) {
         return interaction.reply({ content: `❌ 오류: ${err.message}`, ephemeral: true });
@@ -412,16 +432,16 @@ client.on('interactionCreate', async (interaction) => {
   if (commandName === 'setlogchannel') {
     const channel = interaction.options.getChannel('channel');
     db.setConfig(guildId, 'log_channel_id', channel.id);
-
-    const embed = new EmbedBuilder()
-      .setTitle('✅ 로그 채널이 설정되었습니다!')
-      .setColor(0x57F287)
-      .addFields(
-        { name: '로그 채널', value: `<#${channel.id}>` },
-        { name: '기록 항목', value: '✅ 투표 참여 (누가, 어떤 항목, 몇 시)\n❌ 투표 취소 (누가, 어떤 항목, 몇 시)' },
-      );
-
-    return interaction.reply({ embeds: [embed], ephemeral: true });
+    return interaction.reply({
+      embeds: [new EmbedBuilder()
+        .setTitle('✅ 로그 채널 설정 완료!')
+        .setColor(0x57F287)
+        .addFields(
+          { name: '로그 채널', value: `<#${channel.id}>` },
+          { name: '기록 항목', value: '✅ 투표 참여\n❌ 투표 취소' },
+        )],
+      ephemeral: true,
+    });
   }
 
   // /listpolls
@@ -435,7 +455,10 @@ client.on('interactionCreate', async (interaction) => {
 
     for (const poll of polls) {
       const options = JSON.parse(poll.options);
-      embed.addFields({ name: `[ID: ${poll.id}] ${poll.question}`, value: `채널: <#${poll.channel_id}>\n항목: ${options.join(', ')}` });
+      embed.addFields({
+        name: `[ID: ${poll.id}] ${poll.question}`,
+        value: `채널: <#${poll.channel_id}>\n요일: ${formatDays(poll.days)}\n항목: ${options.join(', ')}`,
+      });
     }
 
     return interaction.reply({ embeds: [embed], ephemeral: true });
@@ -451,9 +474,9 @@ client.on('interactionCreate', async (interaction) => {
 
   // /sendnow
   if (commandName === 'sendnow') {
-    const polls = db.getPollsByGuild(guildId);
-    if (polls.length === 0) return interaction.reply({ content: '📭 이 서버에 예약된 투표가 없습니다.', ephemeral: true });
-    await interaction.reply({ content: `⏩ ${polls.length}개의 투표를 즉시 전송합니다...`, ephemeral: true });
+    const polls = db.getPollsForToday().filter(p => p.guild_id === guildId);
+    if (polls.length === 0) return interaction.reply({ content: '📭 오늘 예약된 투표가 없습니다.', ephemeral: true });
+    await interaction.reply({ content: `⏩ 오늘 예약된 ${polls.length}개의 투표를 전송합니다...`, ephemeral: true });
     for (const poll of polls) await sendPoll(poll);
   }
 });
@@ -463,8 +486,8 @@ client.on('interactionCreate', async (interaction) => {
 // ─────────────────────────────────────────
 cron.schedule('0 8 * * *', async () => {
   console.log('⏰ 오전 8시 투표 자동 전송 시작...');
-  const polls = db.getAllPolls();
-  if (polls.length === 0) { console.log('📭 예약된 투표가 없습니다.'); return; }
+  const polls = db.getPollsForToday();
+  if (polls.length === 0) { console.log('📭 오늘 예약된 투표가 없습니다.'); return; }
   for (const poll of polls) await sendPoll(poll);
 }, { timezone: 'Asia/Seoul' });
 
@@ -473,6 +496,57 @@ cron.schedule('0 8 * * *', async () => {
 // ─────────────────────────────────────────
 client.once('clientReady', async () => {
   console.log(`🤖 봇 로그인 완료: ${client.user.tag}`);
+
+  const commands = [
+    new SlashCommandBuilder()
+      .setName('addpoll')
+      .setDescription('오전 8시 자동 투표를 예약합니다 (관리자 전용)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+      .addStringOption(opt => opt.setName('question').setDescription('투표 질문').setRequired(true))
+      .addStringOption(opt => opt.setName('options').setDescription('항목 (쉼표 구분, 최대 10개) 예: A,B,C').setRequired(true))
+      .addStringOption(opt => opt.setName('days').setDescription('요일 설정 (기본: 매일) 예: 평일 / 주말 / 월,수,금 / 화,목').setRequired(false))
+      .addChannelOption(opt => opt.setName('channel').setDescription('투표 채널 (기본: 현재 채널)').setRequired(false)),
+
+    new SlashCommandBuilder()
+      .setName('addlivepoll')
+      .setDescription('즉시 투표를 올리거나 진행 중인 투표에 항목을 추가합니다 (관리자 전용)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+      .addSubcommand(sub =>
+        sub.setName('new')
+          .setDescription('새 투표를 지금 즉시 올립니다')
+          .addStringOption(opt => opt.setName('question').setDescription('투표 질문').setRequired(true))
+          .addStringOption(opt => opt.setName('options').setDescription('항목 (쉼표 구분) 예: A,B,C').setRequired(true))
+          .addChannelOption(opt => opt.setName('channel').setDescription('올릴 채널 (기본: 현재 채널)').setRequired(false))
+      )
+      .addSubcommand(sub =>
+        sub.setName('addoption')
+          .setDescription('진행 중인 투표에 항목을 추가합니다')
+          .addStringOption(opt => opt.setName('messageid').setDescription('투표 메시지 ID (우클릭 → ID 복사)').setRequired(true))
+          .addStringOption(opt => opt.setName('option').setDescription('추가할 항목').setRequired(true))
+      ),
+
+    new SlashCommandBuilder()
+      .setName('setlogchannel')
+      .setDescription('투표 로그 채널을 설정합니다 (관리자 전용)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+      .addChannelOption(opt => opt.setName('channel').setDescription('로그를 받을 채널').setRequired(true)),
+
+    new SlashCommandBuilder()
+      .setName('listpolls')
+      .setDescription('이 서버의 예약된 투표 목록을 확인합니다 (관리자 전용)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+
+    new SlashCommandBuilder()
+      .setName('deletepoll')
+      .setDescription('예약된 투표를 삭제합니다 (관리자 전용)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+      .addIntegerOption(opt => opt.setName('id').setDescription('삭제할 투표 ID').setRequired(true)),
+
+    new SlashCommandBuilder()
+      .setName('sendnow')
+      .setDescription('오늘 예약된 투표를 즉시 전송합니다 (관리자 전용)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+  ].map(cmd => cmd.toJSON());
 
   const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
   try {
