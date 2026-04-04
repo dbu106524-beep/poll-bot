@@ -105,9 +105,6 @@ function buildPollEmbed(question, options, votes, startedAt) {
     const voters = votes[i] || [];
     const count = voters.length;
 
-    const barLength = 12;
-    const filled = totalVotes > 0 ? Math.round((count / totalVotes) * barLength) : 0;
-    const bar = '█'.repeat(filled) + '░'.repeat(barLength - filled);
     const percent = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
 
     const voterText = voters.length === 0
@@ -115,11 +112,8 @@ function buildPollEmbed(question, options, votes, startedAt) {
       : voters.map(v => `> \`${v.time}\`  <@${v.userId}>`).join('\n');
 
     fields.push({
-      name: `🤍 ${opt}`,
-      value: [
-        `\`${bar}\` **${percent}%** · ${count}명`,
-        voterText,
-      ].join('\n'),
+      name: `${EMOJI_NUMBERS[i]} ${opt} (${count}명)`,
+      value: voterText,
       inline: false,
     });
   });
