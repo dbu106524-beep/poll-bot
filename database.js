@@ -1,94 +1,78 @@
-const { MongoClient } = require('mongodb');
+const fs = require('fs');
+const path = require('path');
 
-require('dotenv').config();
-const uri = process.env.MONGODB_URI;
-console.log('🔍 MONGODB_URI:', uri ? '설정됨 (' + uri.substring(0, 20) + '...)' : '❌ undefined');
-let db = null;
+const DB_PATH = path.join(__dirname, 'polls.json');
+const ACTIVE_PATH = path.join(__dirname, 'active_polls.json');
+const CONFIG_PATH = path.join(__dirname, 'guild_config.json');
 
-async function connect() {
-  if (db) return db;
-  const client = new MongoClient(uri);
-  await client.connect();
-  db = client.db('pollbot');
-  console.log('✅ MongoDB 연결 완료');
-  return db;
+function load(filePath, def) {
+  if (!fs.existsSync(filePath)) fs.writeFileSync(filePath, JSON.stringify(def, null, 2));
+  return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+}
+function save(filePath, data) {
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
 }
 
 // ─── polls ───
-async function addPoll(question, options, channelId, guildId, days = null) {
-  const database = await connect();
-  const col = database.collection('polls');
-  const last = await col.findOne({}, { sort: { id: -1 } });
-  const id = (last?.id ?? 0) + 1;
-  await col.insertOne({ id, question, options: JSON.stringify(options), channel_id: channelId, guild_id: guildId, days: days ? JSON.stringify(days) : null });
+function addPoll(question, options, channelId, guildId, days = null) {
+  const data = load(DB_PATH, { nextId: 1, polls: [] });
+  const id = data.nextId++;
+  data.polls.push({ id, question, options: JSON.stringify(options), channel_id: channelId, guild_id: guildId, days: days ? JSON.stringify(days) : null });
+  save(DB_PATH, data);
   return id;
 }
 
-async function getPollsByGuild(guildId) {
-  const database = await connect();
-  return database.collection('polls').find({ guild_id: guildId }).toArray();
+function getPollsByGuild(guildId) {
+  return load(DB_PATH, { nextId: 1, polls: [] }).polls.filter(p => p.guild_id === guildId);
 }
 
-async function getPollsForToday() {
-  const database = await connect();
-  const all = await database.collection('polls').find().toArray();
+function getPollsForToday() {
   const todayDow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul' })).getDay();
-  return all.filter(p => {
+  return load(DB_PATH, { nextId: 1, polls: [] }).polls.filter(p => {
     if (!p.days) return true;
-    const days = JSON.parse(p.days);
-    return days.includes(todayDow);
+    return JSON.parse(p.days).includes(todayDow);
   });
 }
 
-async function getAllPolls() {
-  const database = await connect();
-  return database.collection('polls').find().toArray();
+function getAllPolls() {
+  return load(DB_PATH, { nextId: 1, polls: [] }).polls;
 }
 
-async function deletePoll(id, guildId) {
-  const database = await connect();
-  const result = await database.collection('polls').deleteOne({ id, guild_id: guildId });
-  return result.deletedCount > 0;
+function deletePoll(id, guildId) {
+  const data = load(DB_PATH, { nextId: 1, polls: [] });
+  const before = data.polls.length;
+  data.polls = data.polls.filter(p => !(p.id === id && p.guild_id === guildId));
+  save(DB_PATH, data);
+  return data.polls.length < before;
 }
 
 // ─── active_polls ───
-async function getActivePoll(messageId) {
-  const database = await connect();
-  return database.collection('active_polls').findOne({ messageId });
+function getActivePoll(messageId) {
+  const data = load(ACTIVE_PATH, {});
+  return data[messageId] || null;
 }
 
-async function saveActivePoll(messageId, data) {
-  const database = await connect();
-  await database.collection('active_polls').updateOne(
-    { messageId },
-    { $set: { messageId, ...data } },
-    { upsert: true }
-  );
-}
-
-async function deleteActivePoll(messageId) {
-  const database = await connect();
-  await database.collection('active_polls').deleteOne({ messageId });
+function saveActivePoll(messageId, pollData) {
+  const data = load(ACTIVE_PATH, {});
+  data[messageId] = pollData;
+  save(ACTIVE_PATH, data);
 }
 
 // ─── guild_config ───
-async function getConfig(guildId) {
-  const database = await connect();
-  const doc = await database.collection('guild_config').findOne({ guildId });
-  return doc ?? {};
+function getConfig(guildId) {
+  const data = load(CONFIG_PATH, {});
+  return data[guildId] || {};
 }
 
-async function setConfig(guildId, key, value) {
-  const database = await connect();
-  await database.collection('guild_config').updateOne(
-    { guildId },
-    { $set: { [key]: value } },
-    { upsert: true }
-  );
+function setConfig(guildId, key, value) {
+  const data = load(CONFIG_PATH, {});
+  if (!data[guildId]) data[guildId] = {};
+  data[guildId][key] = value;
+  save(CONFIG_PATH, data);
 }
 
 module.exports = {
   addPoll, getPollsByGuild, getPollsForToday, getAllPolls, deletePoll,
-  getActivePoll, saveActivePoll, deleteActivePoll,
+  getActivePoll, saveActivePoll,
   getConfig, setConfig,
 };
