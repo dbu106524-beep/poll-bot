@@ -1,6 +1,8 @@
 const { MongoClient } = require('mongodb');
 
+require('dotenv').config();
 const uri = process.env.MONGODB_URI;
+console.log('🔍 MONGODB_URI:', uri ? '설정됨 (' + uri.substring(0, 20) + '...)' : '❌ undefined');
 let db = null;
 
 async function connect() {
