@@ -1,84 +1,92 @@
-const fs = require('fs');
-const path = require('path');
+const { MongoClient } = require('mongodb');
 
-const DB_PATH = path.join(__dirname, 'polls.json');
-const CONFIG_PATH = path.join(__dirname, 'guild_config.json');
+const uri = process.env.MONGODB_URI;
+let db = null;
 
-function load() {
-  if (!fs.existsSync(DB_PATH)) {
-    fs.writeFileSync(DB_PATH, JSON.stringify({ nextId: 1, polls: [] }, null, 2));
-  }
-  const data = JSON.parse(fs.readFileSync(DB_PATH, 'utf-8'));
-  if (!data.nextId) data.nextId = 1;
-  if (!data.polls) data.polls = [];
-  return data;
+async function connect() {
+  if (db) return db;
+  const client = new MongoClient(uri);
+  await client.connect();
+  db = client.db('pollbot');
+  console.log('✅ MongoDB 연결 완료');
+  return db;
 }
 
-function save(data) {
-  fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2));
+// ─── polls ───
+async function addPoll(question, options, channelId, guildId, days = null) {
+  const database = await connect();
+  const col = database.collection('polls');
+  const last = await col.findOne({}, { sort: { id: -1 } });
+  const id = (last?.id ?? 0) + 1;
+  await col.insertOne({ id, question, options: JSON.stringify(options), channel_id: channelId, guild_id: guildId, days: days ? JSON.stringify(days) : null });
+  return id;
 }
 
-function loadConfig() {
-  if (!fs.existsSync(CONFIG_PATH)) fs.writeFileSync(CONFIG_PATH, '{}');
-  return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
+async function getPollsByGuild(guildId) {
+  const database = await connect();
+  return database.collection('polls').find({ guild_id: guildId }).toArray();
 }
 
-function saveConfig(data) {
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(data, null, 2));
+async function getPollsForToday() {
+  const database = await connect();
+  const all = await database.collection('polls').find().toArray();
+  const todayDow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul' })).getDay();
+  return all.filter(p => {
+    if (!p.days) return true;
+    const days = JSON.parse(p.days);
+    return days.includes(todayDow);
+  });
+}
+
+async function getAllPolls() {
+  const database = await connect();
+  return database.collection('polls').find().toArray();
+}
+
+async function deletePoll(id, guildId) {
+  const database = await connect();
+  const result = await database.collection('polls').deleteOne({ id, guild_id: guildId });
+  return result.deletedCount > 0;
+}
+
+// ─── active_polls ───
+async function getActivePoll(messageId) {
+  const database = await connect();
+  return database.collection('active_polls').findOne({ messageId });
+}
+
+async function saveActivePoll(messageId, data) {
+  const database = await connect();
+  await database.collection('active_polls').updateOne(
+    { messageId },
+    { $set: { messageId, ...data } },
+    { upsert: true }
+  );
+}
+
+async function deleteActivePoll(messageId) {
+  const database = await connect();
+  await database.collection('active_polls').deleteOne({ messageId });
+}
+
+// ─── guild_config ───
+async function getConfig(guildId) {
+  const database = await connect();
+  const doc = await database.collection('guild_config').findOne({ guildId });
+  return doc ?? {};
+}
+
+async function setConfig(guildId, key, value) {
+  const database = await connect();
+  await database.collection('guild_config').updateOne(
+    { guildId },
+    { $set: { [key]: value } },
+    { upsert: true }
+  );
 }
 
 module.exports = {
-  // days: null = 매일, 배열 = 특정 요일 [0=일,1=월,...,6=토]
-  addPoll(question, options, channelId, guildId, days = null) {
-    const data = load();
-    const id = data.nextId++;
-    data.polls.push({
-      id,
-      question,
-      options: JSON.stringify(options),
-      channel_id: channelId,
-      guild_id: guildId,
-      days: days ? JSON.stringify(days) : null,
-    });
-    save(data);
-    return id;
-  },
-
-  getPollsByGuild(guildId) {
-    return load().polls.filter(p => p.guild_id === guildId);
-  },
-
-  // 오늘 요일에 해당하는 투표만 반환
-  getPollsForToday() {
-    const todayDow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul' })).getDay();
-    return load().polls.filter(p => {
-      if (!p.days) return true; // null = 매일
-      const days = JSON.parse(p.days);
-      return days.includes(todayDow);
-    });
-  },
-
-  getAllPolls() {
-    return load().polls;
-  },
-
-  deletePoll(id, guildId) {
-    const data = load();
-    const before = data.polls.length;
-    data.polls = data.polls.filter(p => !(p.id === id && p.guild_id === guildId));
-    save(data);
-    return data.polls.length < before;
-  },
-
-  getConfig(guildId) {
-    const config = loadConfig();
-    return config[guildId] || {};
-  },
-
-  setConfig(guildId, key, value) {
-    const config = loadConfig();
-    if (!config[guildId]) config[guildId] = {};
-    config[guildId][key] = value;
-    saveConfig(config);
-  },
+  addPoll, getPollsByGuild, getPollsForToday, getAllPolls, deletePoll,
+  getActivePoll, saveActivePoll, deleteActivePoll,
+  getConfig, setConfig,
 };
